@@ -14,12 +14,9 @@
     "cli.js"
   ],
   "scripts": {
-    "test": "npm run test:e2e && npm run test:unit",
-    "test:unit": "jest --coverage",
-    "test:e2e": "npx playwright test",
-    "test:e2e:headed": "npx playwright test --headed",
-    "pretest:e2e": "npm run build",
-    "pretest:e2e:headed": "npm run build",
+    "test": "npm run test:unit && npm run test:integration",
+    "test:unit": "jest --testPathIgnorePatterns=integration --coverage",
+    "test:integration": "jest --testPathPattern=integration --runInBand",
     "build": "remix build && npm run build-cli",
     "build-cli": "tsup --minify --treeshake --out-dir . ./src/cli.ts",
     "dev": "remix dev",
@@ -30,23 +27,22 @@
     "pub-pre": "npm version prerelease && npm publish --tag next",
     "pub-exp": "node ./scripts/publish-experimental.js",
     "prepublishOnly": "npm run clean && npm run build",
-    "format:write": "prettier --log-level warn --write src scripts e2e",
-    "lint:fix": "eslint --fix --ignore-path .gitignore --cache --cache-location ./node_modules/.cache/eslint src scripts e2e",
+    "format:write": "prettier --log-level warn --write src scripts",
+    "lint:fix": "eslint --fix --ignore-path .gitignore --cache --cache-location ./node_modules/.cache/eslint src scripts",
     "check:write": "npm run format:write && npm run lint:fix",
     "check": "npm run format:check && npm run lint",
-    "format:check": "prettier --check src scripts e2e",
-    "lint": "eslint --ignore-path .gitignore --cache --cache-location ./node_modules/.cache/eslint src scripts e2e"
+    "format:check": "prettier --check src scripts",
+    "lint": "eslint --ignore-path .gitignore --cache --cache-location ./node_modules/.cache/eslint src scripts"
   },
   "devDependencies": {
     "@mdi/js": "^7.3.67",
     "@mdi/react": "^1.6.1",
-    "@playwright/test": "^1.50.1",
-    "@remix-run/dev": "2.2.0",
-    "@remix-run/eslint-config": "2.2.0",
-    "@remix-run/express": "^2.2.0",
-    "@remix-run/node": "2.2.0",
-    "@remix-run/react": "2.2.0",
-    "@remix-run/serve": "2.2.0",
+    "@remix-run/dev": "^2.17.1",
+    "@remix-run/eslint-config": "^2.17.1",
+    "@remix-run/express": "^2.17.1",
+    "@remix-run/node": "^2.17.1",
+    "@remix-run/react": "^2.17.1",
+    "@remix-run/serve": "^2.17.1",
     "@styled-icons/material": "^10.47.0",
     "@styled-icons/material-outlined": "^10.47.0",
     "@styled-icons/octicons": "^10.47.0",
@@ -70,6 +66,7 @@
     "ansi-colors": "^4.1.3",
     "apache-arrow": "^15.0.2",
     "autoprefixer": "^10.4.16",
+    "baseline-browser-mapping": "^2.8.31",
     "byte-size": "^8.1.1",
     "clsx": "^2.0.0",
     "color-convert": "^2.0.1",
@@ -95,7 +92,6 @@
     "nanospinner": "^1.1.0",
     "open": "^8.4.2",
     "postcss": "^8.4.31",
-    "prettier": "^3.4.2",
     "prettier-plugin-tailwindcss": "^0.5.11",
     "randomstring": "^1.3.0",
     "react": "^18.2.0",
@@ -118,7 +114,7 @@
     "tailwindcss": "^3.4.1",
     "tiny-invariant": "^1.3.1",
     "ts-jest": "^29.1.1",
-    "tsup": "^7.2.0",
+    "tsup": "^8.5.0",
     "typescript": "^5.2.2",
     "uniqolor": "^1.1.0",
     "yargs": "^17.7.2"
@@ -131,7 +127,10 @@
     ],
     "roots": [
       "<rootDir>/src/"
-    ]
+    ],
+    "moduleNameMapper": {
+      "^~/(.*)$": "<rootDir>/src/$1"
+    }
   },
   "prettier": {
     "semi": false,
@@ -160,6 +159,10 @@
   "homepage": "https://github.com/git-truck/git-truck#readme",
   "dependencies": {
     "@duckdb/node-api": "^1.1.3-alpha.11",
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
+    "@mui/material": "^7.3.5",
+    "esbuild": "^0.25.10",
     "minimatch": "^10.0.3"
   }
 }

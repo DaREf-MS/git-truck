@@ -346,7 +346,7 @@ export default class DB {
 
   public async getCommitCountForFileType(path: string, fileType: string) {
     // fileType should include the dot, e.g. ".tsx"
-    if (!fileType.startsWith(".")) fileType = "." + fileType;
+    if (!fileType.startsWith(".")) fileType = "." + fileType
     console.log("getCommitCountForFileType", path, fileType)
     const res = await this.query(`
       SELECT COUNT(DISTINCT commithash) AS count
@@ -538,52 +538,44 @@ export default class DB {
     return { maxCommitCount: Number(res[0]["max_commits"]), minCommitCount: Number(res[0]["min_commits"]) }
   }
 
-  public async getAuthorContribsForPath(
-    path: string,
-    isblob: boolean,
-    metricType: string
-  ) {
-    let selectClause: string;
-    let orderClause: string;
+  public async getAuthorContribsForPath(path: string, isblob: boolean, metricType: string) {
+    let selectClause: string
+    let orderClause: string
 
     if (metricType === "COMMITS") {
-      selectClause = "COUNT(DISTINCT commithash) AS contribsum";
-      orderClause = "ORDER BY contribsum DESC, author ASC";
+      selectClause = "COUNT(DISTINCT commithash) AS contribsum"
+      orderClause = "ORDER BY contribsum DESC, author ASC"
     } else {
-      selectClause = "SUM(insertions + deletions) AS contribsum";
-      orderClause = "ORDER BY contribsum DESC, author ASC";
+      selectClause = "SUM(insertions + deletions) AS contribsum"
+      orderClause = "ORDER BY contribsum DESC, author ASC"
     }
 
     const res = await this.query(`
       SELECT author, ${selectClause} FROM filechanges_commits_renamed_cached WHERE filepath ${
         isblob ? "=" : "GLOB"
       } '${path}${isblob ? "" : "*"}' GROUP BY author ${orderClause};
-    `);
+    `)
 
     return res.map((row) => {
       return { author: row["author"] as string, contribs: Number(row["contribsum"]) }
-    });
+    })
   }
 
-  public async getAuthorContribsForExtension(
-    path: string,
-    extension: string,
-    metricType: string
-  ) {
+  public async getAuthorContribsForExtension(path: string, extension: string, metricType: string) {
     // Ensure extension starts with a dot
-    if (!extension.startsWith(".")) extension = "." + extension;
+    if (!extension.startsWith(".")) extension = "." + extension
     // Match all files under the path with the given extension
-    const condition = `filepath GLOB '${path}*' AND filepath LIKE '%${extension}'`;
+    const condition = `filepath GLOB '${path}*' AND filepath LIKE '%${extension}'`
 
-    let selectClause: string;
-    let orderClause: string;
+    let selectClause: string
+    let orderClause: string
 
     if (metricType === "COMMITS") {
-      selectClause = "COUNT(DISTINCT commithash) AS contribsum";
-      orderClause = "ORDER BY contribsum DESC, author ASC";
+      selectClause = "COUNT(DISTINCT commithash) AS contribsum"
+      orderClause = "ORDER BY contribsum DESC, author ASC"
     } else {
-      selectClause = "SUM(insertions + deletions) AS contribsum";
-      orderClause = "ORDER BY contribsum DESC, author ASC";
+      selectClause = "SUM(insertions + deletions) AS contribsum"
+      orderClause = "ORDER BY contribsum DESC, author ASC"
     }
 
     const res = await this.query(`
@@ -592,33 +584,29 @@ export default class DB {
       WHERE ${condition}
       GROUP BY author
       ${orderClause};
-    `);
+    `)
 
     return res.map((row) => ({
       author: row["author"] as string,
       contribs: Number(row["contribsum"])
-    }));
+    }))
   }
 
-  public async getAuthorContribsForKeyword(
-    path: string,
-    extension: string,
-    metricType: string
-  ) {
+  public async getAuthorContribsForKeyword(path: string, extension: string, metricType: string) {
     // Remove any leading dot from extension if present
-    const cleanExtension = extension.startsWith(".") ? extension.substring(1) : extension;
+    const cleanExtension = extension.startsWith(".") ? extension.substring(1) : extension
     // Build the condition to match files under the path containing the extension/keyword
-    const condition = `filepath GLOB '${path}*' AND filepath LIKE '%${cleanExtension}%'`;
+    const condition = `filepath GLOB '${path}*' AND filepath LIKE '%${cleanExtension}%'`
 
-    let selectClause: string;
-    let orderClause: string;
+    let selectClause: string
+    let orderClause: string
 
     if (metricType === "COMMITS") {
-      selectClause = "COUNT(DISTINCT commithash) AS contribsum";
-      orderClause = "ORDER BY contribsum DESC, author ASC";
+      selectClause = "COUNT(DISTINCT commithash) AS contribsum"
+      orderClause = "ORDER BY contribsum DESC, author ASC"
     } else {
-      selectClause = "SUM(insertions + deletions) AS contribsum";
-      orderClause = "ORDER BY contribsum DESC, author ASC";
+      selectClause = "SUM(insertions + deletions) AS contribsum"
+      orderClause = "ORDER BY contribsum DESC, author ASC"
     }
 
     const res = await this.query(`
@@ -627,32 +615,38 @@ export default class DB {
       WHERE ${condition}
       GROUP BY author
       ${orderClause};
-    `);
+    `)
 
     return res.map((row) => ({
       author: row["author"] as string,
       contribs: Number(row["contribsum"])
-    }));
+    }))
   }
 
-  public async getAuthorCommitsAndLinesForPath(author: string, path: string, isBlob: boolean): Promise<{ commits: number } | null> {
-    const queryCondition = isBlob ? `filepath = '${path}'` : `filepath GLOB '${path}*'`;
+  public async getAuthorCommitsAndLinesForPath(
+    author: string,
+    path: string,
+    isBlob: boolean
+  ): Promise<{ commits: number } | null> {
+    const queryCondition = isBlob ? `filepath = '${path}'` : `filepath GLOB '${path}*'`
     const res = await this.query(`
       SELECT
         COUNT(DISTINCT commithash) AS nb_commits,
       FROM filechanges_commits_renamed_cached
       WHERE author = '${author}' AND ${queryCondition};
-    `);
+    `)
 
     if (res.length > 0) {
       return {
         commits: Number(res[0]["nb_commits"])
-      };
+      }
     }
-    return null;
+    return null
   }
 
-  public async getAuthorsFileStats(): Promise<Record<string, Record<string, { nb_commits: number; nb_line_change: number }>>> {
+  public async getAuthorsFileStats(): Promise<
+    Record<string, Record<string, { nb_commits: number; nb_line_change: number }>>
+  > {
     const res = await this.query(`
       SELECT author, filepath,
             COUNT(DISTINCT commithash) AS nb_commits,
@@ -660,21 +654,21 @@ export default class DB {
       FROM filechanges_commits_renamed_cached
       GROUP BY author, filepath
       ORDER BY author ASC, filepath ASC;
-    `);
+    `)
 
-    const result: Record<string, Record<string, { nb_commits: number; nb_line_change: number }>> = {};
+    const result: Record<string, Record<string, { nb_commits: number; nb_line_change: number }>> = {}
 
     res.forEach((row) => {
-      const author = row["author"] as string;
-      const filepath = row["filepath"] as string;
-      const nb_commits = Number(row["nb_commits"]);
-      const nb_line_change = Number(row["nb_line_change"]);
+      const author = row["author"] as string
+      const filepath = row["filepath"] as string
+      const nb_commits = Number(row["nb_commits"])
+      const nb_line_change = Number(row["nb_line_change"])
 
-      if (!result[author]) result[author] = {};
-      result[author][filepath] = { nb_commits, nb_line_change };
-    });
+      if (!result[author]) result[author] = {}
+      result[author][filepath] = { nb_commits, nb_line_change }
+    })
 
-    return result;
+    return result
   }
 
   public async getAuthorsTotalStats(): Promise<Record<string, { nb_commits: number; nb_line_change: number }>> {
@@ -682,38 +676,38 @@ export default class DB {
       SELECT author, commithash, SUM(insertions + deletions) AS nb_line_change
       FROM filechanges_commits_renamed_cached
       GROUP BY author, commithash
-    `);
+    `)
 
-    const authorCommits: Record<string, Set<string>> = {};
-    const authorLineChange: Record<string, number> = {};
+    const authorCommits: Record<string, Set<string>> = {}
+    const authorLineChange: Record<string, number> = {}
 
     commitRes.forEach((row) => {
-      const author = row["author"] as string;
-      const commithash = row["commithash"] as string;
-      const nb_line_change = Number(row["nb_line_change"]);
-      if (!authorCommits[author]) authorCommits[author] = new Set();
-      if (!authorLineChange[author]) authorLineChange[author] = 0;
-      authorCommits[author].add(commithash);
-      authorLineChange[author] += nb_line_change;
-    });
+      const author = row["author"] as string
+      const commithash = row["commithash"] as string
+      const nb_line_change = Number(row["nb_line_change"])
+      if (!authorCommits[author]) authorCommits[author] = new Set()
+      if (!authorLineChange[author]) authorLineChange[author] = 0
+      authorCommits[author].add(commithash)
+      authorLineChange[author] += nb_line_change
+    })
 
-    const result: Record<string, { nb_commits: number; nb_line_change: number }> = {};
+    const result: Record<string, { nb_commits: number; nb_line_change: number }> = {}
     Object.keys(authorCommits).forEach((author) => {
       result[author] = {
         nb_commits: authorCommits[author].size,
         nb_line_change: authorLineChange[author]
-      };
-    });
+      }
+    })
 
-    return result;
+    return result
   }
 
   private getTimeStringFormat(timerange: [number, number]) {
-    const durationDays = (timerange[1] - timerange[0]) / (60 * 60 * 24);
-    if (durationDays <= 90) return ["%a %-d %B %Y", "day"];
-    if (durationDays <= 1000) return ["Week %V %Y", "week"];
-    if (durationDays < 4000) return ["%B %Y", "month"];
-    return ["%Y", "year"];
+    const durationDays = (timerange[1] - timerange[0]) / (60 * 60 * 24)
+    if (durationDays <= 90) return ["%a %-d %B %Y", "day"]
+    if (durationDays <= 1000) return ["Week %V %Y", "week"]
+    if (durationDays < 4000) return ["%B %Y", "month"]
+    return ["%Y", "year"]
   }
 
   public async getCommitCountPerTime(timerange: [number, number]) {
@@ -750,26 +744,26 @@ export default class DB {
   public async getLineChangePerTime(timerange: [number, number]) {
     const [query, timeUnit] = this.getTimeStringFormat(timerange)
     const res = await this.query(`
-      SELECT strftime(date, '${query}') as timestring, 
-            SUM(insertions + deletions) AS total_changes, 
-            MIN(committertime) AS ct 
+      SELECT strftime(date, '${query}') as timestring,
+            SUM(insertions + deletions) AS total_changes,
+            MIN(committertime) AS ct
       FROM (
-        SELECT date_trunc('${timeUnit}', to_timestamp(fc.committertime)) AS date, 
+        SELECT date_trunc('${timeUnit}', to_timestamp(fc.committertime)) AS date,
               fc.committertime,
               fc.insertions,
               fc.deletions
         FROM filechanges_commits_renamed_cached fc
         WHERE fc.committertime BETWEEN ${timerange[0]} AND ${timerange[1]}
-      ) 
-      GROUP BY date 
+      )
+      GROUP BY date
       ORDER BY date ASC;
     `)
-    
+
     const mapped = res.map((x) => {
-      return { 
-        date: x["timestring"] as string, 
-        count: Number(x["total_changes"]), 
-        timestamp: Number(x["ct"]) 
+      return {
+        date: x["timestring"] as string,
+        count: Number(x["total_changes"]),
+        timestamp: Number(x["ct"])
       }
     })
 
@@ -778,16 +772,136 @@ export default class DB {
       count: number
       timestamp: number
     }[] = []
-    
+
     const allIntervals = getTimeIntervals(timeUnit, timerange[0], timerange[1])
     for (const [dateString, timestamp] of allIntervals) {
       const existing = mapped.find((x) => x.date === dateString)
       if (existing) final.push(existing)
       else final.push({ date: dateString, count: 0, timestamp })
     }
-    
+
     const sorted = final.sort((a, b) => a.timestamp - b.timestamp)
     return sorted
+  }
+
+  public async getActivityData(timerange: [number, number]) {
+    const res = await this.query(`
+      SELECT
+        author,
+        strftime(date, '%Y-%m-%d') as day,
+        MIN(committertime) AS timestamp,
+        COUNT(DISTINCT commithash) AS commits,
+        SUM(insertions + deletions) AS line_changes,
+        COUNT(DISTINCT filepath) AS file_changes
+      FROM (
+        SELECT
+          date_trunc('day', to_timestamp(committertime)) AS date,
+          committertime,
+          commithash,
+          filepath,
+          insertions,
+          deletions,
+          author
+        FROM filechanges_commits_renamed_cached
+        WHERE committertime BETWEEN ${timerange[0]} AND ${timerange[1]}
+      ) fc
+      GROUP BY date, author
+      ORDER BY date ASC;
+    `)
+
+    const data = res.map((row) => ({
+      author: row["author"] as string,
+      date: row["day"] as string,
+      timestamp: Number(row["timestamp"]),
+      commits: Number(row["commits"]),
+      lineChanges: Number(row["line_changes"]),
+      fileChanges: Number(row["file_changes"])
+    }))
+
+    const oneDay = 24 * 60 * 60
+    const days: string[] = []
+    for (let t = timerange[0]; t <= timerange[1]; t += oneDay) {
+      const date = new Date(t * 1000)
+      const label = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
+      days.push(label)
+    }
+
+    return { data: data, days: days }
+  }
+
+  public async getHeatmapData(timerange: [number, number], metric: string) {
+    // Get all authors
+    const allAuthorsRes = await this.query(`
+    SELECT DISTINCT author
+    FROM filechanges_commits_renamed_cached
+    WHERE committertime BETWEEN ${timerange[0]} AND ${timerange[1]}
+    ORDER BY author;
+  `)
+
+    const authors = allAuthorsRes.map((row) => row["author"] as string)
+
+    // Get per-file data per author pair
+    const res = await this.query(`
+    SELECT
+      a1.author AS author1,
+      a2.author AS author2,
+      a1.filepath AS file,
+      COUNT(DISTINCT a1.commithash) + COUNT(DISTINCT a2.commithash) AS total_commits,
+      SUM(a1.insertions + a1.deletions + a2.insertions + a2.deletions) AS total_line_changes,
+      1 AS shared_files
+    FROM filechanges_commits_renamed_cached a1
+    JOIN filechanges_commits_renamed_cached a2
+      ON a1.filepath = a2.filepath
+      AND a1.author < a2.author
+    WHERE a1.committertime BETWEEN ${timerange[0]} AND ${timerange[1]}
+      AND a2.committertime BETWEEN ${timerange[0]} AND ${timerange[1]}
+    GROUP BY a1.author, a2.author, a1.filepath
+    ORDER BY a1.author, a2.author;
+  `)
+
+    // Map collaborations per file
+    const collaborations: {
+      author1: string
+      author2: string
+      sharedFiles: number
+      totalLineChanges: number
+      totalCommits: number
+      file: string
+    }[] = res.map((row) => ({
+      author1: row["author1"] as string,
+      author2: row["author2"] as string,
+      file: row["file"] as string,
+      sharedFiles: Number(row["shared_files"]),
+      totalLineChanges: Number(row["total_line_changes"]),
+      totalCommits: Number(row["total_commits"])
+    }))
+
+    // Build matrix for heatmap
+    const matrix: number[][] = Array(authors.length)
+      .fill(0)
+      .map(() => Array(authors.length).fill(0))
+
+    // Also build a per-author-pair map for file metrics
+    const collaborationsMap: Record<string, typeof collaborations> = {}
+
+    collaborations.forEach((c) => {
+      const i = authors.indexOf(c.author1)
+      const j = authors.indexOf(c.author2)
+
+      const key = `${c.author1} - ${c.author2}`
+      if (!collaborationsMap[key]) collaborationsMap[key] = []
+      collaborationsMap[key].push(c)
+    })
+
+    return { authors, collaborationsMap }
+  }
+
+  public getWeekNumber(date: Date): number {
+    const temp = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()))
+    const dayNum = temp.getUTCDay() || 7
+    temp.setUTCDate(temp.getUTCDate() + 4 - dayNum)
+    const yearStart = new Date(Date.UTC(temp.getUTCFullYear(), 0, 1))
+    return Math.ceil(((temp.getTime() - yearStart.getTime()) / 86400000 + 1) / 7)
   }
 
   public async updateColorSeed(seed: string) {

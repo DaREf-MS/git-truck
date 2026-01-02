@@ -1,10 +1,11 @@
 import type { HierarchyCircularNode, HierarchyNode, HierarchyRectangularNode } from "d3-hierarchy"
 import { hierarchy, pack, treemap, treemapResquarify } from "d3-hierarchy"
 import type { MouseEventHandler } from "react"
-import { useDeferredValue, memo, useEffect, useMemo } from "react"
+import { useDeferredValue, memo, useEffect, useMemo, useState } from "react"
 import type { GitBlobObject, GitObject, GitTreeObject } from "~/analyzer/model"
 import { useClickedObject } from "~/contexts/ClickedContext"
 import { useComponentSize } from "~/hooks"
+
 import {
   bubblePadding,
   estimatedLetterHeightForDirText,
@@ -27,7 +28,7 @@ import { usePath } from "../contexts/PathContext"
 import { getTextColorFromBackground, isBlob, isTree } from "~/util"
 import clsx from "clsx"
 import type { SizeMetricType } from "~/metrics/sizeMetric"
-import { Grouping, GroupingType } from "~/metrics/grouping"
+import type { GroupingType } from "~/metrics/grouping"
 import { useSearch } from "~/contexts/SearchContext"
 import type { DatabaseInfo } from "~/routes/$repo.$"
 import ignore, { type Ignore } from "ignore"
@@ -35,8 +36,26 @@ import { cn, usePrefersLightMode } from "~/styling"
 import { isChrome, isChromium, isEdgeChromium } from "react-device-detect"
 import { createHash } from "crypto"
 import fileTypeRulesJSON from "./fileTypeRules.json"
+import jLouvain from "~/utils/jLouvainWrapper"
+import { group } from "console"
+import Activity from "./Activity"
+import Heatmap from "./HeatMap"
 
 type CircleOrRectHiearchyNode = HierarchyCircularNode<GitObject> | HierarchyRectangularNode<GitObject>
+
+type Relationship = {
+  commonFiles: string[]
+  author1Contribs: { nb_commits: number; nb_line_change: number }
+  author2Contribs: { nb_commits: number; nb_line_change: number }
+  cohesions: { commits: number; line_change: number; file_change: number }
+}
+
+type RelationshipMap = Record<
+  string,
+  {
+    Relationships: Record<string, Relationship>
+  }
+>
 
 export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObject: (obj: GitObject | null) => void }) {
   const [ref, rawSize] = useComponentSize()
@@ -56,12 +75,21 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
     selectedAuthors,
     fileGroups,
     selectedFilePaths,
-    fileAuthorMode
+    fileAuthorMode,
+    cohesionRatio
   } = useOptions()
   const { path } = usePath()
   const { clickedObject, setClickedObject } = useClickedObject()
   const { setPath } = usePath()
   const { showFilesWithoutChanges, showFilesWithNoJSONRules } = useOptions()
+  const [, authorColors] = useMetrics()
+  const [selectedAuthorName, setSelectedAuthorName] = useState<string>("")
+  // Get relationships map
+  const relationshipsMap = getAuthorsRelationships(databaseInfo)
+
+  // Handle ACTIVITY and HEAT_MAP separately to avoid unnecessary computations
+  const isActivity = chartType === "ACTIVITY"
+  const isHeatmap = chartType === "HEAT_MAP"
 
   let numberOfDepthLevels: number | undefined = undefined
   switch (depthType) {
@@ -86,6 +114,7 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
   }
 
   const filetree = useMemo(() => {
+    if (isActivity || isHeatmap) return databaseInfo.fileTree
     // TODO: make filtering faster, e.g. by not having to refetch everything every time
     const ig = ignore()
     ig.add(databaseInfo.hiddenFiles)
@@ -96,6 +125,8 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
       children: flatten(filtered)
     } as GitTreeObject
   }, [
+    isActivity,
+    isHeatmap,
     databaseInfo.fileTree,
     hierarchyType,
     databaseInfo.hiddenFiles,
@@ -104,6 +135,7 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
   ])
 
   const nodes = useMemo(() => {
+    if (isActivity || isHeatmap) return []
     console.time("nodes")
     if (size.width === 0 || size.height === 0) return []
     const res = createPartitionedHiearchy(
@@ -121,7 +153,8 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
       selectedAuthors,
       fileGroups,
       selectedFilePaths, // Add this parameter
-      fileAuthorMode     // Add this parameter
+      fileAuthorMode,
+      cohesionRatio
     ).descendants()
     console.timeEnd("nodes")
     return res
@@ -138,7 +171,8 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
     selectedAuthors,
     fileGroups,
     selectedFilePaths,
-    fileAuthorMode
+    fileAuthorMode,
+    cohesionRatio
   ])
 
   useEffect(() => {
@@ -153,12 +187,11 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
       ? {
           onClick: (evt) => {
             evt.stopPropagation()
-            
+
             // For FILE_AUTHORS grouping, author bubbles should show details
             if (groupingType === "FILE_AUTHORS" && d.data.path.includes("/@")) {
               return setClickedObject(d.data)
             }
-            
             // For other cases, show details
             return setClickedObject(d.data)
           },
@@ -168,7 +201,7 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
       : {
           onClick: (evt) => {
             evt.stopPropagation()
-            
+
             if (isRoot) {
               // Handle root clicks - zoom out
               if (groupingType === "FILE_AUTHORS") {
@@ -182,9 +215,10 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
               }
             } else {
               // Handle non-root clicks for tree elements
-              
+
               // Special handling for FILE_AUTHORS grouping
               if (groupingType === "FILE_AUTHORS" && fileGroups.length > 1) {
+                setSelectedAuthorName("")
                 // Clicking a group container zooms into that group
                 if (isTree(d.data) && d.data.path.startsWith("/group-")) {
                   console.log("FILE_AUTHORS: Zooming into group:", d.data.path)
@@ -214,6 +248,41 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
   }
 
   const now = isChrome || isChromium || isEdgeChromium ? Date.now() : 0 // Necessary in chrome to update text positions
+
+  // calculate top coauthors, depending on selected author
+  const selectedAuthor = clickedObject?.name || null
+  const relationships = selectedAuthor ? Object.entries(relationshipsMap[selectedAuthor]?.Relationships || {}) : []
+
+  const searched_Stat = sizeMetric === "MOST_CONTRIBS" ? "nb_line_change" : "nb_commits"
+
+  const topCoAuthors = selectedAuthor
+    ? relationships
+        .sort((a, b) => {
+          const aTotal = (a[1].author1Contribs[searched_Stat] ?? 0) + (a[1].author2Contribs[searched_Stat] ?? 0)
+          const bTotal = (b[1].author1Contribs[searched_Stat] ?? 0) + (b[1].author2Contribs[searched_Stat] ?? 0)
+          return bTotal - aTotal
+        })
+        .slice(0, 5)
+        .map(([author2]) => author2)
+    : []
+  // Render activity if selected
+  if (isActivity) {
+    return (
+      <div className="relative grid h-full place-items-center overflow-hidden !transition-none" ref={ref}>
+        <Activity filetree={filetree} sizeMetric={sizeMetric} />
+      </div>
+    )
+  }
+
+  // Render heatmap if selected
+  if (isHeatmap) {
+    return (
+      <div className="relative grid h-full place-items-center overflow-hidden !transition-none" ref={ref}>
+        <Heatmap filetree={filetree} sizeMetric={sizeMetric} />
+      </div>
+    )
+  }
+
   return (
     <div className="relative grid place-items-center overflow-hidden" ref={ref}>
       <svg
@@ -241,19 +310,13 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
               }
             })
 
-            // Get relationships map
-            const relationshipsMap = getAuthorsRelationships(databaseInfo)
-
             // Extract unique array of authors from relationshipsMap
-            const authorsInRelationshipMap = Array.from(new Set([
-              ...Object.keys(relationshipsMap),
-              ...Object.values(relationshipsMap).flatMap(rel => Object.keys(rel.Relationships))
-            ]))
-
-            // Get author colors
-            const [, authorColors] = useMetrics()
-
-            const offsetAmount = 8 // pixels
+            const authorsInRelationshipMap = Array.from(
+              new Set([
+                ...Object.keys(relationshipsMap),
+                ...Object.values(relationshipsMap).flatMap((rel) => Object.keys(rel.Relationships))
+              ])
+            )
 
             return Object.entries(relationshipsMap).flatMap(([author1, relObj]) =>
               Object.entries(relObj.Relationships).flatMap(([author2, relData]) => {
@@ -268,10 +331,11 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
                 // Avoid division by zero
                 const author1Percent = totalValue > 0 ? author1Value / totalValue : 0
                 const author2Percent = totalValue > 0 ? author2Value / totalValue : 0
-              
+
                 // Scale thickness (adjust base and scaling as needed)
                 const multiplier = searched_Stat === "nb_commits" ? 10 : 1
-                const baseWidth = Math.max(2, Math.log(totalValue * multiplier + 1)) * (20 / authorsInRelationshipMap.length)
+                const baseWidth =
+                  Math.max(2, Math.log(totalValue * multiplier + 1)) * (20 / authorsInRelationshipMap.length)
                 const strokeWidth1 = baseWidth * author1Percent
                 const strokeWidth2 = baseWidth * author2Percent
                 const color1 = authorColors.get(author1) || "#888"
@@ -300,94 +364,139 @@ export const Chart = memo(function Chart({ setHoveredObject }: { setHoveredObjec
                 const x2b = pos2.x - perpX * offsetB
                 const y2b = pos2.y - perpY * offsetB
 
+                // Opacity, show top co authors
+                const isInTop = author1 === selectedAuthor && topCoAuthors.includes(author2)
+                let lineOpacity = isInTop ? 0.9 : 0.1
+                groupingType === "COMMUNITY" ? (lineOpacity = 0) : null
                 // ...existing code...
-                return [
-                  <line
-                    key={`rel-${author1}-${author2}-1`}
-                    x1={x1a}
-                    y1={y1a}
-                    x2={x2a}
-                    y2={y2a}
-                    stroke={color1}
-                    strokeWidth={strokeWidth1}
-                    opacity={0.7}
-                    className="cursor-pointer transition-opacity hover:opacity-100"
-                    onMouseEnter={() => {
-                      const tooltipContent = {
-                        type: 'blob', // Use existing type
-                        name: `${author1} ↔ ${author2} : ${searched_Stat}: ${totalValue}`,
-                        path: `relationship-${author1}-${author2}`,
-                        sizeInBytes: totalValue, // Use existing property that tooltip reads
-                        // Add any other properties your tooltip expects
-                      }
-                      setHoveredObject(tooltipContent as any)
-                    }}
-                    onMouseLeave={() => setHoveredObject(null)}
-                  />,
-                  <line
-                    key={`rel-${author1}-${author2}-2`}
-                    x1={x1b}
-                    y1={y1b}
-                    x2={x2b}
-                    y2={y2b}
-                    stroke={color2}
-                    strokeWidth={strokeWidth2}
-                    opacity={0.7}
-                    className="cursor-pointer transition-opacity hover:opacity-100"
-                    onMouseEnter={() => {
-                      const tooltipContent = {
-                        type: 'blob', // Use existing type
-                        name: `${author1} ↔ ${author2} : ${searched_Stat}: ${totalValue}`,
-                        path: `relationship-${author1}-${author2}`,
-                        sizeInBytes: totalValue, // Use existing property that tooltip reads
-                        // Add any other properties your tooltip expects
-                      }
-                      setHoveredObject(tooltipContent as any)
-                    }}
-                    onMouseLeave={() => setHoveredObject(null)}
-                  />
-                ]
+                if (!selectedAuthor) {
+                  return [
+                    <line
+                      key={`rel-${author1}-${author2}-1`}
+                      x1={x1a}
+                      y1={y1a}
+                      x2={x2a}
+                      y2={y2a}
+                      stroke={color1}
+                      strokeWidth={strokeWidth1}
+                      opacity={lineOpacity}
+                      className="cursor-pointer transition-opacity hover:opacity-100"
+                      onMouseEnter={() => {
+                        const tooltipContent = {
+                          type: "blob", // Use existing type
+                          name: `${author1} ↔ ${author2} : ${searched_Stat}: ${totalValue}`,
+                          path: `relationship-${author1}-${author2}`,
+                          sizeInBytes: totalValue // Use existing property that tooltip reads
+                          // Add any other properties your tooltip expects
+                        }
+                        setHoveredObject(tooltipContent as any)
+                      }}
+                      onMouseLeave={() => setHoveredObject(null)}
+                    />,
+                    <line
+                      key={`rel-${author1}-${author2}-2`}
+                      x1={x1b}
+                      y1={y1b}
+                      x2={x2b}
+                      y2={y2b}
+                      stroke={color2}
+                      strokeWidth={strokeWidth2}
+                      opacity={lineOpacity}
+                      className="cursor-pointer transition-opacity hover:opacity-100"
+                      onMouseEnter={() => {
+                        const tooltipContent = {
+                          type: "blob", // Use existing type
+                          name: `${author1} ↔ ${author2} : ${searched_Stat}: ${totalValue}`,
+                          path: `relationship-${author1}-${author2}`,
+                          sizeInBytes: totalValue // Use existing property that tooltip reads
+                          // Add any other properties your tooltip expects
+                        }
+                        setHoveredObject(tooltipContent as any)
+                      }}
+                      onMouseLeave={() => setHoveredObject(null)}
+                    />
+                  ]
+                } else if (selectedAuthor && isInTop && groupingType === "DEFAULT") {
+                  return [
+                    <line
+                      key={`rel-${author1}-${author2}-1`}
+                      x1={x1a}
+                      y1={y1a}
+                      x2={x2a}
+                      y2={y2a}
+                      stroke={color1}
+                      strokeWidth={strokeWidth1}
+                      opacity={lineOpacity}
+                      className="cursor-pointer transition-opacity hover:opacity-100"
+                      onMouseEnter={() => {
+                        const tooltipContent = {
+                          type: "blob", // Use existing type
+                          name: `${author1} ↔ ${author2} : ${searched_Stat}: ${totalValue}`,
+                          path: `relationship-${author1}-${author2}`,
+                          sizeInBytes: totalValue // Use existing property that tooltip reads
+                          // Add any other properties your tooltip expects
+                        }
+                        setHoveredObject(tooltipContent as any)
+                      }}
+                      onMouseLeave={() => setHoveredObject(null)}
+                    />
+                  ]
+                }
               })
             )
           })()}
 
         {/* Draw author nodes and other nodes */}
-        {nodes.map((d, i) => (
-          <g
-            key={d.data.path}
-            className={clsx("transition-opacity hover:opacity-60", {
-              // Root element always has pointer cursor OR non-root clickable elements
-              "cursor-pointer": i === 0 || (i > 0 && !isTree(d.data) && (
-                // Show pointer cursor for author bubbles in FILE_AUTHORS mode
-                (groupingType === "FILE_AUTHORS" && d.data.path.includes("/@")) ||
-                // Show pointer cursor for blobs in other modes
-                (groupingType !== "FILE_AUTHORS")
-              )),
-              
-              // Non-root elements - prioritize zoom cursor over pointer cursor
-              "cursor-zoom-in": i > 0 && isTree(d.data) && (
-                // Show zoom cursor for group containers in FILE_AUTHORS mode
-                (groupingType === "FILE_AUTHORS" && fileGroups.length > 1 && d.data.path.startsWith("/group-")) ||
-                // Show zoom cursor for regular tree navigation
-                (groupingType !== "FILE_AUTHORS" && isTree(d.data))
-              ),
-              
-              "animate-blink": clickedObject?.path === d.data.path
-            })}
-            {...createGroupHandlers(d, i === 0)}
-          >
-            {(numberOfDepthLevels === undefined || d.depth <= numberOfDepthLevels) && (
-              <>
-                <Node key={d.data.path} d={d} isSearchMatch={Boolean(searchResults[d.data.path])} />
-                {labelsVisible && (
-                  <NodeText key={`text|${path}|${d.data.path}|${chartType}|${sizeMetric}|${now}`} d={d}>
-                    {collapseText({ d, isRoot: i === 0, path, displayText: d.data.name, chartType })}
-                  </NodeText>
+        {(() => {
+          return nodes.map((d, i) => {
+            const nodeOpacity =
+              !selectedAuthor || groupingType !== "DEFAULT"
+                ? "opacity-100" // all visible when no author selected
+                : selectedAuthor === d.data.name || topCoAuthors.includes(d.data.name)
+                  ? "opacity-100" // top coauthors or selected author
+                  : "opacity-30"
+
+            return (
+              <g
+                key={d.data.path}
+                className={clsx("transition-opacity hover:opacity-60", nodeOpacity, {
+                  // Root element always has pointer cursor OR non-root clickable elements
+                  "cursor-pointer":
+                    i === 0 ||
+                    (i > 0 &&
+                      !isTree(d.data) &&
+                      // Show pointer cursor for author bubbles in FILE_AUTHORS mode
+                      ((groupingType === "FILE_AUTHORS" && d.data.path.includes("/@")) ||
+                        // Show pointer cursor for blobs in other modes
+                        groupingType !== "FILE_AUTHORS")),
+
+                  // Non-root elements - prioritize zoom cursor over pointer cursor
+                  "cursor-zoom-in":
+                    i > 0 &&
+                    isTree(d.data) &&
+                    // Show zoom cursor for group containers in FILE_AUTHORS mode
+                    ((groupingType === "FILE_AUTHORS" && fileGroups.length > 1 && d.data.path.startsWith("/group-")) ||
+                      // Show zoom cursor for regular tree navigation
+                      (groupingType !== "FILE_AUTHORS" && isTree(d.data))),
+
+                  "animate-blink": clickedObject?.path === d.data.path
+                })}
+                {...createGroupHandlers(d, i === 0)}
+              >
+                {(numberOfDepthLevels === undefined || d.depth <= numberOfDepthLevels) && (
+                  <>
+                    <Node key={d.data.path} d={d} isSearchMatch={Boolean(searchResults[d.data.path])} />
+                    {labelsVisible && (
+                      <NodeText key={`text|${path}|${d.data.path}|${chartType}|${sizeMetric}|${now}`} d={d}>
+                        {collapseText({ d, isRoot: i === 0, path, displayText: d.data.name, chartType })}
+                      </NodeText>
+                    )}
+                  </>
                 )}
-              </>
-            )}
-          </g>
-        ))}
+              </g>
+            )
+          })
+        })()}
       </svg>
     </div>
   )
@@ -438,9 +547,15 @@ function Node({ d, isSearchMatch }: { d: CircleOrRectHiearchyNode; isSearchMatch
     let fillColor: string
 
     if (chartType === "AUTHOR_GRAPH" && d.data.path.includes("/@")) {
-      // For author graph, use the authorColor property
+      // For author graph, prefer community color if present, otherwise per-author color
       const authorName = d.data.name
-      fillColor = authorColors.get(authorName) || "#cccccc"
+      // Some author nodes may include a precomputed communityColor property
+
+      if (groupingType === "COMMUNITY") {
+        fillColor = (d.data as any).communityColor as string
+      } else {
+        fillColor = authorColors.get(authorName) ?? "#cccccc"
+      }
     } else if (groupingType === "FILE_AUTHORS" && d.data.path.includes("/@")) {
       // For file authors view, use author colors
       const authorName = d.data.name
@@ -481,36 +596,24 @@ function Node({ d, isSearchMatch }: { d: CircleOrRectHiearchyNode; isSearchMatch
       }
     } else if (chartType === "AUTHOR_GRAPH") {
       const datum = d as HierarchyCircularNode<GitObject>
-
-      // Check if this is the outer container (author-network) or an individual author
-      if (d.data.name === "author-network") {
-        // Outer container: rounded rectangle filling the whole space
-        props = {
-          ...props,
-          x: 0,
-          y: 0,
-          width: size.width,
-          height: size.height,
-          rx: 20, // Rounded corners
-          ry: 20,
-          fill: "black", // Make container transparent
-          stroke: "black" // Optional border
-        }
-      } else {
-        // Individual authors: circular bubbles
-        props = {
-          ...props,
-          x: datum.x - datum.r,
-          y: datum.y - datum.r + estimatedLetterHeightForDirText - 1,
-          width: datum.r * 2,
-          height: datum.r * 2,
-          rx: datum.r,
-          ry: datum.r
-        }
+      // Individual authors: circular bubbles
+      props = {
+        ...props,
+        x: datum.x - datum.r,
+        y: datum.y - datum.r + estimatedLetterHeightForDirText - 1,
+        width: datum.r * 2,
+        height: datum.r * 2,
+        rx: datum.r,
+        ry: datum.r
       }
     }
     return props
   }, [d, metricsData, metricType, chartType, groupingType]) // Add groupingType to dependencies
+
+  // Don't render the author-network container node in AUTHOR_GRAPH
+  if (chartType === "AUTHOR_GRAPH" && d.data.name === "author-network" && groupingType === "DEFAULT") {
+    return null
+  }
 
   return (
     <rect
@@ -669,7 +772,8 @@ function createPartitionedHiearchy(
   selectedAuthors: string[],
   fileGroups: Array<{ id: string; name: string; pattern: string; filePaths: string[] }>,
   selectedFilePaths: string[], // Add this parameter
-  fileAuthorMode: 'groups' | 'individual' // Add this parameter
+  fileAuthorMode: "groups" | "individual", // Add this parameter
+  cohesionRatio: number
 ) {
   let currentTree = tree
   const steps = path.substring(tree.name.length + 1).split("/")
@@ -712,7 +816,7 @@ function createPartitionedHiearchy(
 
   // Add this new section for FILE_AUTHORS grouping
   if (groupingType === "FILE_AUTHORS") {
-    if (fileAuthorMode === 'groups') {
+    if (fileAuthorMode === "groups") {
       // Existing group logic...
       if (fileGroups.length === 0) {
         const emptyRoot: GitTreeObject = {
@@ -729,7 +833,7 @@ function createPartitionedHiearchy(
           // Single group: show aggregated authors directly as bubbles
           const group = fileGroups[0]
           const aggregatedAuthors = createAggregatedAuthorNodesForGroup(databaseInfo, group, sizeMetricType)
-          
+
           const singleGroupRoot: GitTreeObject = {
             type: "tree",
             name: `Authors in ${group.name}`,
@@ -742,9 +846,9 @@ function createPartitionedHiearchy(
           // Multiple groups: show groups as containers with aggregated authors
           if (path === "/" || path === "") {
             // Root level: show all groups as containers
-            const groupNodes: GitTreeObject[] = fileGroups.map(group => {
+            const groupNodes: GitTreeObject[] = fileGroups.map((group) => {
               const aggregatedAuthors = createAggregatedAuthorNodesForGroup(databaseInfo, group, sizeMetricType)
-              
+
               return {
                 type: "tree",
                 name: group.name,
@@ -759,17 +863,17 @@ function createPartitionedHiearchy(
               name: "File Groups Authors View",
               path: "/",
               children: groupNodes,
-              hash: hashString("multi-group-authors-" + fileGroups.map(g => g.id).join(","))
+              hash: hashString("multi-group-authors-" + fileGroups.map((g) => g.id).join(","))
             }
             castedTree = multiGroupRoot as GitObject
           } else {
             // Zoomed into a specific group
             const groupId = path.replace("/group-", "")
-            const targetGroup = fileGroups.find(g => g.id === groupId)
-            
+            const targetGroup = fileGroups.find((g) => g.id === groupId)
+
             if (targetGroup) {
               const aggregatedAuthors = createAggregatedAuthorNodesForGroup(databaseInfo, targetGroup, sizeMetricType)
-              
+
               const zoomedGroupRoot: GitTreeObject = {
                 type: "tree",
                 name: `Authors in ${targetGroup.name}`,
@@ -809,10 +913,10 @@ function createPartitionedHiearchy(
           // Single file: show authors directly
           const filePath = selectedFilePaths[0]
           const authorNodes = createAuthorNodesForFile(databaseInfo, filePath, sizeMetricType)
-          
+
           const singleFileRoot: GitTreeObject = {
             type: "tree",
-            name: `Authors of ${filePath.split('/').pop()}`,
+            name: `Authors of ${filePath.split("/").pop()}`,
             path: filePath,
             children: authorNodes,
             hash: hashString("single-file-authors-" + filePath)
@@ -820,12 +924,12 @@ function createPartitionedHiearchy(
           castedTree = singleFileRoot as GitObject
         } else {
           // Multiple files: show files as containers with their authors
-          const fileNodes: GitTreeObject[] = selectedFilePaths.map(filePath => {
+          const fileNodes: GitTreeObject[] = selectedFilePaths.map((filePath) => {
             const authorNodes = createAuthorNodesForFile(databaseInfo, filePath, sizeMetricType)
-            
+
             return {
               type: "tree",
-              name: filePath.split('/').pop() || filePath,
+              name: filePath.split("/").pop() || filePath,
               path: filePath,
               children: authorNodes,
               hash: hashString("file-authors-" + filePath)
@@ -847,7 +951,7 @@ function createPartitionedHiearchy(
     // For non-FILE_AUTHORS groupings, use the existing logic
     castedTree = currentTree as GitObject
   }
-  
+
   const hiearchy = hierarchy(castedTree)
     .sum((d) => {
       // Special handling for FILE_AUTHORS grouping
@@ -856,7 +960,7 @@ function createPartitionedHiearchy(
         // Use the pre-calculated size from createAuthorNodesForFile
         return authorBlob.sizeInBytes ?? 1
       }
-      
+
       // Default logic for other groupings
       const blob = d as GitBlobObject
       switch (sizeMetricType) {
@@ -906,13 +1010,16 @@ function createPartitionedHiearchy(
     return bPartition
   } else if (chartType === "AUTHOR_GRAPH") {
     // Create a network/graph layout for author relationships
+
     const authorNetwork = createAuthorNetworkHierarchy(
       databaseInfo,
       currentTree,
       sizeMetricType,
       minBubbleSize,
       maxBubbleSize,
-      selectedAuthors
+      selectedAuthors,
+      groupingType,
+      cohesionRatio
     )
 
     // Apply a custom sum function that gives each author a fixed size
@@ -1190,10 +1297,12 @@ function createAuthorFileHierarchy(
 function createAuthorNetworkHierarchy(
   databaseInfo: DatabaseInfo,
   tree: GitTreeObject,
-  sizeMetricType: string,
+  sizeMetricType: SizeMetricType,
   minBubbleSize: number,
   maxBubbleSize: number,
-  selectedAuthors: string[]
+  selectedAuthors: string[],
+  groupingType: GroupingType,
+  cohesionRatio: number
 ): HierarchyNode<GitObject> {
   const fixedAuthorSize = 1000
 
@@ -1210,6 +1319,25 @@ function createAuthorNetworkHierarchy(
 
   // Get relationships map
   const relationshipsMap = getAuthorsRelationships(databaseInfo)
+  // Build community partition and community color mapping
+  const partition = getAuthorGroups(relationshipsMap, sizeMetricType, cohesionRatio)
+  const communityIds = Array.from(new Set(Object.values(partition)))
+  function hashCode(str: string) {
+    let h = 0
+    for (let i = 0; i < str.length; i++) {
+      h = (Math.imul(31, h) + str.charCodeAt(i)) | 0
+    }
+    return Math.abs(h)
+  }
+
+  function colorForCommunity(id: string) {
+    const n = Number(id)
+    const hue = Number.isFinite(n) && !Number.isNaN(n) ? (n * 137.508) % 360 : hashCode(id) % 360
+    return `hsl(${hue} 70% 50%)`
+  }
+
+  const communityColorMap = new Map<string, string>()
+  communityIds.forEach((id) => communityColorMap.set(id, colorForCommunity(String(id))))
 
   const authorNodes: GitBlobObject[] = authorEntries.map(([author, stats], index) => {
     let value: number
@@ -1217,6 +1345,7 @@ function createAuthorNetworkHierarchy(
       case "MOST_COMMITS":
         value = stats["nb_commits"] ?? 1
         break
+      case "FILE_SIZE":
       case "MOST_CONTRIBS":
         value = stats["nb_line_change"] ?? 1
         break
@@ -1231,6 +1360,9 @@ function createAuthorNetworkHierarchy(
     const maxSize = maxBubbleSize
     const scaledSize = minSize + (maxSize - minSize) * Math.sqrt(normalizedSize)
 
+    const communityId = partition[author] ?? "0"
+    const communityColor = communityColorMap.get(communityId)
+
     return {
       type: "blob",
       name: author,
@@ -1241,9 +1373,41 @@ function createAuthorNetworkHierarchy(
       nb_line_change: stats.nb_line_change ?? 0,
       sizeInBytes: scaledSize * fixedAuthorSize,
       size: scaledSize * fixedAuthorSize,
-      relationships: relationshipsMap[author]?.Relationships ?? {} // <-- Add relationships here
+      relationships: relationshipsMap[author]?.Relationships ?? {}, // <-- Add relationships here
+      communityId,
+      communityColor
     }
   })
+
+  if (groupingType === "COMMUNITY") {
+    const communityMap: Record<string, GitBlobObject[]> = {}
+    for (const node of authorNodes) {
+      const cid = (node as any).communityId ?? "0"
+      if (!communityMap[cid]) communityMap[cid] = []
+      node.path = tree.path + `/community-${cid}/@${node.name}`
+      communityMap[cid].push(node)
+    }
+
+    const communityNodes: GitTreeObject[] = Object.entries(communityMap).map(([cid, members]) => {
+      return {
+        type: "tree",
+        name: `community-${cid}`,
+        path: tree.path + `/community-${cid}`,
+        children: members,
+        hash: hashString(`community-${cid}-` + members.map((m) => m.hash).join(","))
+      }
+    })
+
+    const authorNetworkByCommunityRoot: GitTreeObject = {
+      type: "tree",
+      name: "author-network-group",
+      path: tree.path,
+      children: communityNodes,
+      hash: hashString("author-network-by-community" + communityNodes.map((c) => c.hash).join(","))
+    }
+    return hierarchy(authorNetworkByCommunityRoot as GitObject)
+  }
+  // Group authors by community into tree nodes
 
   const authorNetworkRoot: GitTreeObject = {
     type: "tree",
@@ -1257,83 +1421,173 @@ function createAuthorNetworkHierarchy(
 }
 
 export function getAuthorsRelationships(databaseInfo: DatabaseInfo) {
-  const relationshipMap: Record<
-    string,
-    {
-      Relationships: Record<
-        string,
-        {
-          commonFiles: string[]
-          author1Contribs: { nb_commits: number; nb_line_change: number }
-          author2Contribs: { nb_commits: number; nb_line_change: number }
-        }
-      >
-    }
-  > = {}
-
+  const relationshipMap: RelationshipMap = {}
   const authorsFileStats = databaseInfo.authorsFilesStats
   const authors = Object.keys(authorsFileStats)
 
-  // Initialize all authors first
+  let maxCommon = 0 // only need count
+
+  // 1. Initialize authors
   for (const author of authors) {
-    if (!relationshipMap[author]) relationshipMap[author] = { Relationships: {} }
+    relationshipMap[author] = { Relationships: {} }
   }
+
+  // Pre-compute and cache file lists for each author
+  const authorFilesCache = new Map<string, string[]>()
+  const authorFilesSetCache = new Map<string, Set<string>>()
+
+  for (const author of authors) {
+    const files = Object.keys(authorsFileStats[author])
+    authorFilesCache.set(author, files)
+    authorFilesSetCache.set(author, new Set(files))
+  }
+
+  // 2. Compute relationships + track max common
+  const rawRelationships: {
+    author1: string
+    author2: string
+    commonFiles: string[]
+  }[] = []
 
   for (let i = 0; i < authors.length; i++) {
     const author1 = authors[i]
+    const files1 = authorFilesCache.get(author1)
+    if (!files1) continue
 
     for (let j = i + 1; j < authors.length; j++) {
       const author2 = authors[j]
+      const files2Set = authorFilesSetCache.get(author2)
+      if (!files2Set) continue
 
-      // Find common files
-      const files1 = Object.keys(authorsFileStats[author1])
-      const files2 = Object.keys(authorsFileStats[author2])
       const commonFiles = files1.filter((f) => {
-        if (!files2.includes(f)) return false
+        if (!files2Set.has(f)) return false
         const lc1 = authorsFileStats[author1][f].nb_line_change
         const lc2 = authorsFileStats[author2][f].nb_line_change
         return (lc1 >= 0.2 * lc2 && lc2 > 0) || (lc2 >= 0.2 * lc1 && lc1 > 0)
       })
 
       if (commonFiles.length > 0) {
-        const relData = {
-          commonFiles,
-          author1Contribs: commonFiles.reduce(
-            (acc, file) => ({
-              nb_commits: acc.nb_commits + authorsFileStats[author1][file].nb_commits,
-              nb_line_change: acc.nb_line_change + authorsFileStats[author1][file].nb_line_change
-            }),
-            { nb_commits: 0, nb_line_change: 0 }
-          ),
-          author2Contribs: commonFiles.reduce(
-            (acc, file) => ({
-              nb_commits: acc.nb_commits + authorsFileStats[author2][file].nb_commits,
-              nb_line_change: acc.nb_line_change + authorsFileStats[author2][file].nb_line_change
-            }),
-            { nb_commits: 0, nb_line_change: 0 }
-          )
-        }
-        relationshipMap[author1].Relationships[author2] = relData
-        relationshipMap[author2].Relationships[author1] = {
-          commonFiles,
-          author1Contribs: relData.author2Contribs,
-          author2Contribs: relData.author1Contribs
-        }
+        rawRelationships.push({ author1, author2, commonFiles })
+        if (commonFiles.length > maxCommon) maxCommon = commonFiles.length
       }
+    }
+  }
+
+  // 3. Now compute ratios + fill map
+  for (const rel of rawRelationships) {
+    const { author1, author2, commonFiles } = rel
+
+    const author1Contribs = commonFiles.reduce(
+      (acc, file) => ({
+        nb_commits: acc.nb_commits + authorsFileStats[author1][file].nb_commits,
+        nb_line_change: acc.nb_line_change + authorsFileStats[author1][file].nb_line_change
+      }),
+      { nb_commits: 0, nb_line_change: 0 }
+    )
+
+    const author2Contribs = commonFiles.reduce(
+      (acc, file) => ({
+        nb_commits: acc.nb_commits + authorsFileStats[author2][file].nb_commits,
+        nb_line_change: acc.nb_line_change + authorsFileStats[author2][file].nb_line_change
+      }),
+      { nb_commits: 0, nb_line_change: 0 }
+    )
+
+    const totalCommits = author1Contribs.nb_commits + author2Contribs.nb_commits
+    const totalLineChange = author1Contribs.nb_line_change + author2Contribs.nb_line_change
+
+    // COMPUTE ratios
+    const fileChangeRatio = maxCommon > 0 ? (commonFiles.length / maxCommon) * 100 : 0
+
+    const cohesions = {
+      file_change: fileChangeRatio,
+      commits:
+        totalCommits > 0
+          ? (1 - Math.abs(author1Contribs.nb_commits - author2Contribs.nb_commits) / totalCommits) * 100
+          : 0,
+      line_change:
+        totalLineChange > 0
+          ? (1 - Math.abs(author1Contribs.nb_line_change - author2Contribs.nb_line_change) / totalLineChange) * 100
+          : 0
+    }
+
+    relationshipMap[author1].Relationships[author2] = {
+      commonFiles,
+      author1Contribs,
+      author2Contribs,
+      cohesions
+    }
+
+    relationshipMap[author2].Relationships[author1] = {
+      commonFiles,
+      author1Contribs: author2Contribs,
+      author2Contribs: author1Contribs,
+      cohesions
     }
   }
 
   return relationshipMap
 }
 
+interface Edge {
+  source: string
+  target: string
+  weight: number
+}
+
+function getAuthorGroups(relationshipMap: RelationshipMap, sizeMetricType: SizeMetricType, cohesionRatio: number) {
+  // We get the list of author names that have relationships
+  const node_data = Object.keys(relationshipMap)
+
+  // We get the list of edges and their weight, while keeping a hashmap to avoid duplicates
+  const existingEdges: Map<string, boolean> = new Map<string, boolean>()
+  const edge_data: Edge[] = [] as Edge[]
+
+  node_data.forEach((node) => {
+    // For every node, we iterate over it's relationships in the relationshipMap.
+    for (const [key, value] of Object.entries(relationshipMap[node].Relationships)) {
+      // We check if the Edge already exists between these nodes in the hashmap. If not, create it
+      if (!existingEdges.has(node + ";" + key) && !existingEdges.has(key + ";" + node)) {
+        const cohesion =
+          sizeMetricType === "MOST_CONTRIBS"
+            ? value.cohesions.line_change
+            : sizeMetricType === "MOST_COMMITS"
+              ? value.cohesions.commits
+              : value.cohesions.file_change
+        console.log("cohesion", cohesion)
+        console.log("cohesionRatio: ", cohesionRatio)
+        if (cohesion > cohesionRatio) {
+          edge_data.push({
+            source: node,
+            target: key,
+            weight: cohesion
+          })
+          // Add new pair to existing Edges.
+          existingEdges.set(node + ";" + key, true)
+        }
+      }
+    }
+  })
+  // Use wrapper around jLouvain implementation
+  try {
+    const community = jLouvain().nodes(node_data).edges(edge_data)
+    const partition = community()
+    console.log("jLouvain partition:", partition)
+    return partition
+  } catch (err) {
+    console.error("jLouvain error:", err)
+    return {}
+  }
+}
+
 // Helper function to create author nodes for a specific file
 function createAuthorNodesForFile(
-  databaseInfo: DatabaseInfo, 
-  filePath: string, 
+  databaseInfo: DatabaseInfo,
+  filePath: string,
   sizeMetricType: SizeMetricType
 ): GitBlobObject[] {
   const fileAuthors: Array<{ author: string; contribution: number }> = []
-  
+
   Object.entries(databaseInfo.authorsFilesStats).forEach(([author, fileStats]) => {
     if (fileStats[filePath]) {
       let contribution = 0
@@ -1355,14 +1609,14 @@ function createAuthorNodesForFile(
           contribution = fileStats[filePath].nb_line_change || 0
           break
       }
-      
+
       if (contribution > 0) {
         fileAuthors.push({ author, contribution })
       }
     }
   })
 
-  // Sort by contribution (largest first) - but for EQUAL_SIZE they'll all be the same
+  // Sort by contribution (largest first) but for EQUAL_SIZE all be the same
   fileAuthors.sort((a, b) => b.contribution - a.contribution)
 
   // Calculate total for scaling
@@ -1370,15 +1624,19 @@ function createAuthorNodesForFile(
 
   return fileAuthors.map(({ author, contribution }, index) => {
     // For EQUAL_SIZE, all authors should have the same normalized size
-    const normalizedSize = sizeMetricType === "EQUAL_SIZE" 
-      ? 1 / fileAuthors.length  // Equal distribution
-      : totalContribution > 0 ? contribution / totalContribution : 0
+    const normalizedSize =
+      sizeMetricType === "EQUAL_SIZE"
+        ? 1 / fileAuthors.length // Equal distribution
+        : totalContribution > 0
+          ? contribution / totalContribution
+          : 0
 
     const minSize = 0.3
     const maxSize = 2.0
-    const scaledSize = sizeMetricType === "EQUAL_SIZE"
-      ? 1.0  // Fixed size for equal
-      : minSize + (maxSize - minSize) * Math.sqrt(normalizedSize)
+    const scaledSize =
+      sizeMetricType === "EQUAL_SIZE"
+        ? 1.0 // Fixed size for equal
+        : minSize + (maxSize - minSize) * Math.sqrt(normalizedSize)
 
     return {
       type: "blob",
@@ -1394,14 +1652,14 @@ function createAuthorNodesForFile(
 
 // Helper function to create aggregated author nodes for a group
 function createAggregatedAuthorNodesForGroup(
-  databaseInfo: DatabaseInfo, 
-  group: { id: string; name: string; pattern: string; filePaths: string[] }, 
+  databaseInfo: DatabaseInfo,
+  group: { id: string; name: string; pattern: string; filePaths: string[] },
   sizeMetricType: SizeMetricType
 ): GitBlobObject[] {
   const authorContributions = new Map<string, number>()
-  
+
   // Aggregate contributions across all files in the group
-  group.filePaths.forEach(filePath => {
+  group.filePaths.forEach((filePath) => {
     Object.entries(databaseInfo.authorsFilesStats).forEach(([author, fileStats]) => {
       if (fileStats[filePath]) {
         let contribution = 0
@@ -1412,6 +1670,7 @@ function createAggregatedAuthorNodesForGroup(
           case "MOST_CONTRIBS":
             contribution = fileStats[filePath].nb_line_change || 0
             break
+          case "FILE_SIZE":
           case "EQUAL_SIZE":
             contribution = 1 // Each file counts as 1 for this author
             break
@@ -1419,7 +1678,7 @@ function createAggregatedAuthorNodesForGroup(
             contribution = fileStats[filePath].nb_line_change || 0
             break
         }
-        
+
         if (contribution > 0) {
           const currentTotal = authorContributions.get(author) || 0
           authorContributions.set(author, currentTotal + contribution)
@@ -1435,32 +1694,28 @@ function createAggregatedAuthorNodesForGroup(
 
   // Calculate total for scaling
   const totalContribution = authorArray.reduce((sum, item) => sum + item.contribution, 0)
-  
+
   // Find min and max contributions for better scaling
-  const maxContribution = Math.max(...authorArray.map(item => item.contribution))
-  const minContribution = Math.min(...authorArray.map(item => item.contribution))
-  
-  console.log(`Group ${group.name}: Total contrib: ${totalContribution}, Max: ${maxContribution}, Min: ${minContribution}`) // Debug
+  const maxContribution = Math.max(...authorArray.map((item) => item.contribution))
+  const minContribution = Math.min(...authorArray.map((item) => item.contribution))
 
   return authorArray.map(({ author, contribution }, index) => {
     let scaledSize: number
-    
+
     if (sizeMetricType === "EQUAL_SIZE") {
       // All authors get equal size
       scaledSize = 1000
     } else {
       // Scale based on contribution relative to max in this group
       const contributionRatio = maxContribution > 0 ? contribution / maxContribution : 0
-      
+
       // Use a more aggressive scaling to make differences more visible
-      const minSize = 200   // Minimum bubble size
-      const maxSize = 3000  // Maximum bubble size
-      
+      const minSize = 200 // Minimum bubble size
+      const maxSize = 3000 // Maximum bubble size
+
       // Apply square root scaling to make differences more visible
       scaledSize = minSize + (maxSize - minSize) * Math.sqrt(contributionRatio)
     }
-    
-    console.log(`Author ${author}: contribution=${contribution}, scaledSize=${scaledSize}`) // Debug
 
     return {
       type: "blob",

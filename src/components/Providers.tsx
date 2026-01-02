@@ -161,6 +161,11 @@ export function Providers({ children, data }: ProvidersProps) {
           ...(prevOptions ?? getDefaultOptionsContextValue()),
           maxBubbleSize: bubbleSize
         })),
+      setCohesionRatio: (cohesionRatio: number) =>
+        setOptions((prevOptions) => ({
+          ...(prevOptions ?? getDefaultOptionsContextValue()),
+          cohesionRatio: cohesionRatio
+        })),
       setShowFilesWithoutChanges: (showFilesWithoutChanges: boolean) =>
         setOptions((prevOptions) => ({
           ...(prevOptions ?? getDefaultOptionsContextValue()),
@@ -206,10 +211,20 @@ export function Providers({ children, data }: ProvidersProps) {
           ...(prevOptions ?? getDefaultOptionsContextValue()),
           fileGroups
         })),
-      setFileAuthorMode: (mode: 'groups' | 'individual') =>
+      setFileAuthorMode: (mode: "groups" | "individual") =>
         setOptions((prevOptions) => ({
           ...(prevOptions ?? getDefaultOptionsContextValue()),
           fileAuthorMode: mode
+        })),
+      setMinFilesChanged: (minFilesChanged: number) =>
+        setOptions((prevOptions) => ({
+          ...(prevOptions ?? getDefaultOptionsContextValue()),
+          minFilesChanged: minFilesChanged
+        })),
+      setMaxContributors: (maxContributors: number) =>
+        setOptions((prevOptions) => ({
+          ...(prevOptions ?? getDefaultOptionsContextValue()),
+          maxContributors: maxContributors
         }))
     }),
     [options, submit]
